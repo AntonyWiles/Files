@@ -201,6 +201,9 @@ namespace Files.App.ViewModels
 
 		public bool IsValidGitDirectory { get; private set; }
 
+		// Completes once GitDirectory and IsValidGitDirectory reflect the current working directory; never faults
+		private Task gitInfoTask = Task.CompletedTask;
+
 		public List<IniSectionDataItem>? DesktopIni { get; private set; }
 
 		private StorageFolderWithPath? currentStorageFolder;
@@ -263,21 +266,34 @@ namespace Files.App.ViewModels
 				pathRoot = Path.GetPathRoot(WorkingDirectory);
 			}
 
-			var gitDirectory = await Task.Run(() => GitHelpers.GetGitRepositoryPath(value, pathRoot));
-			if (isDisposed || WorkingDirectory != value)
-				return;
-
-			GitDirectory = gitDirectory;
-			var headName = await GitHelpers.GetRepositoryHeadName(gitDirectory);
-			if (isDisposed || WorkingDirectory != value)
-				return;
-
-			IsValidGitDirectory = !string.IsNullOrEmpty(headName);
+			// Not awaited so enumeration can start; post-enumeration code awaits gitInfoTask before reading Git state
+			gitInfoTask = UpdateGitInfoAsync(value, pathRoot);
 
 			_ = UpdateFolderThumbnailImageSource();
 
 			OnPropertyChanged(nameof(WorkingDirectory));
 			OnPropertyChanged(nameof(ShowFilterHeader));
+		}
+
+		private async Task UpdateGitInfoAsync(string value, string? pathRoot)
+		{
+			try
+			{
+				var gitDirectory = await Task.Run(() => GitHelpers.GetGitRepositoryPath(value, pathRoot));
+				if (isDisposed || WorkingDirectory != value)
+					return;
+
+				var headName = await GitHelpers.GetRepositoryHeadName(gitDirectory);
+				if (isDisposed || WorkingDirectory != value)
+					return;
+
+				GitDirectory = gitDirectory;
+				IsValidGitDirectory = !string.IsNullOrEmpty(headName);
+			}
+			catch (Exception ex)
+			{
+				App.Logger.LogWarning(ex, ex.Message);
+			}
 		}
 
 		public async Task<FilesystemResult<BaseStorageFolder>> GetFolderFromPathAsync(string value, CancellationToken cancellationToken = default)
@@ -1428,6 +1444,13 @@ namespace Files.App.ViewModels
 		/// </summary>
 		public async Task ApplyCachedThumbnailOrPreloadedIconAsync(ListedItem item)
 		{
+			var iconSize = GetPreloadIconSize();
+			if (GetItemIconCacheKey(item, iconSize) is { } cacheKey && ItemIconCache.TryGet(cacheKey, out var cachedIcon))
+			{
+				await ApplyCachedItemIconAsync(item, cachedIcon, iconSize, onlyIfEmpty: true);
+				return;
+			}
+
 			if (!item.IsFolder
 				&& FileExtensionHelpers.IsImageFile(item.FileExtension)
 				&& UserSettingsService.FoldersSettingsService.ShowThumbnails)
@@ -1458,7 +1481,6 @@ namespace Files.App.ViewModels
 			if (item.PreloadedIconData is not null && item.FileImage is null)
 			{
 				// Fetched at the current layout's size and scale so the placeholder is pixel-identical to the final icon
-				var iconSize = GetPreloadIconSize();
 				await dispatcherQueue.EnqueueOrInvokeAsync(async () =>
 				{
 					if (item.FileImage is not null)
@@ -1474,11 +1496,46 @@ namespace Files.App.ViewModels
 		private uint GetPreloadIconSize()
 			=> LayoutSizeKindHelper.GetIconSize(folderSettings.LayoutMode);
 
+		private string? GetItemIconCacheKey(ListedItem item, uint size)
+			=> item.ItemPath is { Length: > 0 } path
+				? ItemIconCache.GetKey(path, size, App.AppModel.AppWindowDPI, UserSettingsService.FoldersSettingsService.ShowThumbnails, item.ItemDateModifiedReal)
+				: null;
+
+		private Task ApplyCachedItemIconAsync(ListedItem item, CachedItemIcon cachedIcon, uint size, bool onlyIfEmpty)
+		{
+			return dispatcherQueue.EnqueueOrInvokeAsync(async () =>
+			{
+				if (onlyIfEmpty && item.FileImage is not null)
+					return;
+
+				var image = cachedIcon.Icon is not null
+					? await cachedIcon.Icon.ToBitmapAsync()
+					: await iconCacheService.GetIconImageAsync(item.ItemPath, item.FileExtension, item.IsFolder, size);
+
+				if (image is not null && (!onlyIfEmpty || item.FileImage is null))
+					item.FileImage = image;
+
+				if (cachedIcon.Overlay is not null)
+				{
+					item.IconOverlay = await cachedIcon.Overlay.ToBitmapAsync();
+					item.ShieldIcon = await GetShieldIcon();
+				}
+			});
+		}
+
 		private async Task LoadThumbnailAsync(ListedItem item, CancellationToken cancellationToken, bool scheduleTimerRetry = true)
 		{
 			var loadNonCachedThumbnail = false;
+			var usesSharedIcon = false;
 			var thumbnailSize = LayoutSizeKindHelper.GetIconSize(folderSettings.LayoutMode);
 			var returnIconOnly = UserSettingsService.FoldersSettingsService.ShowThumbnails == false || thumbnailSize < 48;
+
+			var cacheKey = GetItemIconCacheKey(item, thumbnailSize);
+			if (cacheKey is not null && ItemIconCache.TryGet(cacheKey, out var cachedIcon) && cachedIcon.IsFinal)
+			{
+				await ApplyCachedItemIconAsync(item, cachedIcon, thumbnailSize, onlyIfEmpty: false);
+				return;
+			}
 
 			byte[]? result = null;
 
@@ -1516,6 +1573,8 @@ namespace Files.App.ViewModels
 				}
 				else if (result is null)
 				{
+					usesSharedIcon = true;
+
 					// The final icon is the shared per-extension icon; apply it so an image from a previous layout size doesn't linger
 					await dispatcherQueue.EnqueueOrInvokeAsync(async () =>
 					{
@@ -1543,6 +1602,10 @@ namespace Files.App.ViewModels
 			var iconOverlay = await FileThumbnailHelper.GetIconOverlayAsync(item.ItemPath, thumbnailSize, true);
 
 			cancellationToken.ThrowIfCancellationRequested();
+
+			// A failed fetch isn't cached so the next realization tries again
+			if (cacheKey is not null && (result is not null || usesSharedIcon))
+				ItemIconCache.Set(cacheKey, new CachedItemIcon(result, iconOverlay, IsFinal: !loadNonCachedThumbnail));
 
 			if (result is not null || iconOverlay is not null)
 			{
@@ -1631,6 +1694,9 @@ namespace Files.App.ViewModels
 					}
 					else
 					{
+						if (cacheKey is not null)
+							ItemIconCache.Set(cacheKey, new CachedItemIcon(result, iconOverlay, IsFinal: true));
+
 						await dispatcherQueue.EnqueueOrInvokeAsync(async () =>
 						{
 							// Assign FileImage property
@@ -2345,6 +2411,9 @@ namespace Files.App.ViewModels
 
 			// Hide progressbar after enumeration
 			IsLoadingItems = false;
+
+			// Git detection runs alongside enumeration; the page type and watchers below need its result
+			await gitInfoTask;
 
 			switch (enumerated)
 			{

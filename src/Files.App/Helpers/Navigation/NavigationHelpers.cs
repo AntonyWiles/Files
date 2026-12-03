@@ -678,26 +678,25 @@ namespace Files.App.Helpers
 			}
 			else
 			{
-				if (associatedInstance.ShellViewModel is not null)
-				{
-					opened = await associatedInstance.ShellViewModel.GetFolderWithPathFromPathAsync(path)
-						.OnSuccess(async (childFolder) =>
-						{
-							var folder = childFolder!;
-							// Add location to Recent Items List.
-							// File.Exists distinguishes an archive root (real file on disk) from an inner path like "archive.zip\sub".
-							await STATask.RunPooled(() =>
-							{
-								if (folder.Item is SystemStorageFolder ||
-									(folder.Item is ZipStorageFolder && File.Exists(folder.Path)))
-									return WindowsRecentItemsService.Add(folder.Path);
+				// A plain Win32 check avoids a broker round trip per path segment for regular folders;
+				// archives, FTP and shell paths fail it and fall back to the storage lookup.
+				opened = (FilesystemResult)await Task.Run(() => FolderHelpers.CheckFolderAccessWithWin32(path));
+				string? recentItemPath = opened ? path : null;
 
-								return false;
-							}, App.Logger);
-						});
+				if (!opened && associatedInstance.ShellViewModel is not null)
+				{
+					var folderResult = await associatedInstance.ShellViewModel.GetFolderWithPathFromPathAsync(path);
+					opened = folderResult;
+
+					// File.Exists distinguishes an archive root (real file on disk) from an inner path like "archive.zip\sub".
+					if (folderResult.Result is { } folder &&
+						(folder.Item is SystemStorageFolder || (folder.Item is ZipStorageFolder && File.Exists(folder.Path))))
+						recentItemPath = folder.Path;
 				}
-				if (!opened)
-					opened = (FilesystemResult)await Task.Run(() => FolderHelpers.CheckFolderAccessWithWin32(path));
+
+				// Not awaited: SHAddToRecentDocs can be slow and must not hold up navigation
+				if (recentItemPath is not null)
+					_ = STATask.RunPooled(() => WindowsRecentItemsService.Add(recentItemPath), App.Logger);
 
 				if (opened)
 					await OpenPath(forceOpenInNewTab, UserSettingsService.FoldersSettingsService.OpenFoldersInNewTab, path, associatedInstance, selectItems);

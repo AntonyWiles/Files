@@ -223,6 +223,7 @@
 						AutomationProperties.AccessibilityView="Raw"
 						Checked="ItemSelected_Checked"
 						DoubleTapped="SelectionCheckbox_DoubleTapped"
+						Loaded="SelectionCheckbox_Loaded"
 						Opacity="0"
 						Unchecked="ItemSelected_Unchecked" />
 
@@ -344,6 +345,7 @@
 							AutomationProperties.AccessibilityView="Raw"
 							Checked="ItemSelected_Checked"
 							DoubleTapped="SelectionCheckbox_DoubleTapped"
+							Loaded="SelectionCheckbox_Loaded"
 							Opacity="0"
 							Unchecked="ItemSelected_Unchecked" />
 					</Grid>
@@ -497,6 +499,7 @@
 								Canvas.ZIndex="100"
 								Checked="ItemSelected_Checked"
 								DoubleTapped="SelectionCheckbox_DoubleTapped"
+								Loaded="SelectionCheckbox_Loaded"
 								Opacity="0"
 								Unchecked="ItemSelected_Unchecked" />
 						</Grid>
