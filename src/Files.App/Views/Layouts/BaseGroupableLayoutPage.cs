@@ -496,6 +496,16 @@ namespace Files.App.Views.Layouts
 			e.Handled = true;
 		}
 
+		[DynamicWindowsRuntimeCast(typeof(CheckBox))]
+		[DynamicWindowsRuntimeCast(typeof(AnimatedIcon))]
+		protected void SelectionCheckbox_Loaded(object sender, RoutedEventArgs e)
+		{
+			// The default template draws the tick with a Lottie animation on every selection;
+			// without a source, AnimatedIcon shows the template's static fallback glyph instead.
+			if (sender is CheckBox checkBox && checkBox.FindDescendant("CheckGlyph") is AnimatedIcon { Source: not null } checkGlyph)
+				checkGlyph.Source = null;
+		}
+
 		// Disposer
 
 		public override void Dispose()

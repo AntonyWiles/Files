@@ -499,25 +499,26 @@ namespace Files.App.Views.Shells
 				if (newWorkingDir is null)
 					throw new InvalidOperationException("The working directory is not available for the path bar.");
 
-				cts = new CancellationTokenSource();
+				// Cancel a previous lookup so its late result can't overwrite this path
+				cts?.Cancel();
+				var localCts = new CancellationTokenSource();
+				cts = localCts;
+
+				// Show the path right away; display names need a broker lookup per component
+				SetPathComponents(StorageFileExtensions.GetDirectoryPathComponentsWithBasicNames(newWorkingDir));
 
 				var components = await StorageFileExtensions.GetDirectoryPathComponentsWithDisplayNameAsync(newWorkingDir);
 
-				// Cancel if overrided by single item
-				if (cts.IsCancellationRequested)
+				// Cancel if overridden by single item or a newer path
+				if (localCts.IsCancellationRequested)
 					return;
 
-				// Guard against a rare race where a native CollectionChanged subscriber (e.g. the
-				// bound BreadcrumbBar) is in a torn-down state during navigation and throws NRE.
-				try
-				{
-					ToolbarViewModel.PathComponents.Clear();
-					foreach (var component in components)
-						ToolbarViewModel.PathComponents.Add(component);
-				}
-				catch (NullReferenceException)
-				{
-				}
+				var pathComponents = ToolbarViewModel.PathComponents;
+				var hasChanged = pathComponents.Count != components.Count ||
+					components.Where((component, index) => component.Title != pathComponents[index].Title || component.Path != pathComponents[index].Path).Any();
+
+				if (hasChanged)
+					SetPathComponents(components);
 			}
 			else
 			{
@@ -539,6 +540,21 @@ namespace Files.App.Views.Shells
 				catch (NullReferenceException)
 				{
 				}
+			}
+		}
+
+		private void SetPathComponents(List<PathBoxItem> components)
+		{
+			// Guard against a rare race where a native CollectionChanged subscriber (e.g. the
+			// bound BreadcrumbBar) is in a torn-down state during navigation and throws NRE.
+			try
+			{
+				ToolbarViewModel.PathComponents.Clear();
+				foreach (var component in components)
+					ToolbarViewModel.PathComponents.Add(component);
+			}
+			catch (NullReferenceException)
+			{
 			}
 		}
 

@@ -176,7 +176,10 @@ namespace Files.App.Utils.Storage
 			return pathBoxItems;
 		}
 
-		public static async Task<List<PathBoxItem>> GetDirectoryPathComponentsWithDisplayNameAsync(string value)
+		/// <summary>
+		/// Gets the path components without resolving shell display names, so the path bar can update immediately.
+		/// </summary>
+		public static List<PathBoxItem> GetDirectoryPathComponentsWithBasicNames(string value)
 		{
 			var pathBoxItems = GetDirectoryPathComponents(value);
 
@@ -188,17 +191,31 @@ namespace Files.App.Utils.Storage
 					item.Title = Strings.ReleaseNotes.GetLocalizedResource();
 				else if (item.Path == "Settings")
 					item.Title = Strings.Settings.GetLocalizedResource();
-				else
-				{
-					var path = item.Path!;
-					BaseStorageFolder? folder = await FilesystemTasks.WrapNullable(() => DangerousGetFolderFromPathAsync(path));
-
-					if (!string.IsNullOrEmpty(folder?.DisplayName))
-						item.Title = folder.DisplayName;
-				}
 
 				item.ChevronToolTip = string.Format(Strings.BreadcrumbBarChevronButtonToolTip.GetLocalizedResource(), item.Title);
 			}
+
+			return pathBoxItems;
+		}
+
+		public static async Task<List<PathBoxItem>> GetDirectoryPathComponentsWithDisplayNameAsync(string value)
+		{
+			var pathBoxItems = GetDirectoryPathComponentsWithBasicNames(value);
+
+			// Each lookup is a broker round trip, so resolve all components concurrently
+			await Task.WhenAll(pathBoxItems.Select(async item =>
+			{
+				if (item.Path is "Home" or "ReleaseNotes" or "Settings")
+					return;
+
+				var path = item.Path!;
+				BaseStorageFolder? folder = await FilesystemTasks.WrapNullable(() => DangerousGetFolderFromPathAsync(path));
+				if (string.IsNullOrEmpty(folder?.DisplayName))
+					return;
+
+				item.Title = folder.DisplayName;
+				item.ChevronToolTip = string.Format(Strings.BreadcrumbBarChevronButtonToolTip.GetLocalizedResource(), item.Title);
+			}));
 
 			return pathBoxItems;
 		}
