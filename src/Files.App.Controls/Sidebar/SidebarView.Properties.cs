@@ -16,6 +16,14 @@ namespace Files.App.Controls
 		public static readonly DependencyProperty DisplayModeProperty =
 			DependencyProperty.Register(nameof(DisplayMode), typeof(SidebarDisplayMode), typeof(SidebarView), new PropertyMetadata(SidebarDisplayMode.Expanded, OnPropertyChanged));
 
+		public double ItemHeight
+		{
+			get { return (double)GetValue(ItemHeightProperty); }
+			set { SetValue(ItemHeightProperty, value); }
+		}
+		public static readonly DependencyProperty ItemHeightProperty =
+			DependencyProperty.Register(nameof(ItemHeight), typeof(double), typeof(SidebarView), new PropertyMetadata(32d));
+
 		public UIElement InnerContent
 		{
 			[DynamicWindowsRuntimeCast(typeof(UIElement))]

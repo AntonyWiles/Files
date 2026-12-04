@@ -58,6 +58,10 @@ namespace Files.App.Helpers
 		/// <returns></returns>
 		public static int GetDetailsViewRowHeight(DetailsViewSizeKind detailsViewSizeKind)
 		{
+			// The Compact size uses a -2px container margin, which removes 4px from each row's pitch.
+			if (LayoutSettingsService.UseCompactSpacing)
+				return GetCompactRowPitch(FolderLayoutModes.DetailsView) + (detailsViewSizeKind == DetailsViewSizeKind.Compact ? 4 : 0);
+
 			switch (detailsViewSizeKind)
 			{
 				case DetailsViewSizeKind.Compact:
@@ -120,6 +124,10 @@ namespace Files.App.Helpers
 		/// <returns></returns>
 		public static int GetListViewRowHeight(ListViewSizeKind listViewSizeKind)
 		{
+			// Compact spacing always uses the zero-margin list container.
+			if (LayoutSettingsService.UseCompactSpacing)
+				return GetCompactRowPitch(FolderLayoutModes.ListView);
+
 			switch (listViewSizeKind)
 			{
 				case ListViewSizeKind.Compact:
@@ -144,6 +152,9 @@ namespace Files.App.Helpers
 		/// <returns></returns>
 		public static int GetColumnsViewRowHeight(ColumnsViewSizeKind columnsViewSizeKind)
 		{
+			if (LayoutSettingsService.UseCompactSpacing)
+				return GetCompactRowPitch(FolderLayoutModes.ColumnView) + (columnsViewSizeKind == ColumnsViewSizeKind.Compact ? 4 : 0);
+
 			switch (columnsViewSizeKind)
 			{
 				case ColumnsViewSizeKind.Compact:
@@ -160,5 +171,15 @@ namespace Files.App.Helpers
 					return 32;
 			}
 		}
+
+		/// <summary>
+		/// Gets the height of sidebar items, matching File Explorer's navigation pane when compact spacing is on.
+		/// </summary>
+		public static double GetSidebarItemHeight(bool useCompactSpacing)
+			=> useCompactSpacing ? 24 : 32;
+
+		// Matches File Explorer's compact view: a 16px icon gets a 22px row.
+		private static int GetCompactRowPitch(FolderLayoutModes folderLayoutMode)
+			=> (int)GetIconSize(folderLayoutMode) + 6;
 	}
 }

@@ -70,6 +70,14 @@ namespace Files.App.Controls
 		public static readonly DependencyProperty ContentOpacityProperty =
 			DependencyProperty.Register(nameof(ContentOpacity), typeof(double), typeof(SidebarItem), new PropertyMetadata(1.0));
 
+		public double ItemHeight
+		{
+			get { return (double)GetValue(ItemHeightProperty); }
+			set { SetValue(ItemHeightProperty, value); }
+		}
+		public static readonly DependencyProperty ItemHeightProperty =
+			DependencyProperty.Register(nameof(ItemHeight), typeof(double), typeof(SidebarItem), new PropertyMetadata(32d));
+
 		public bool IsInFlyout
 		{
 			get { return (bool)GetValue(IsInFlyoutProperty); }

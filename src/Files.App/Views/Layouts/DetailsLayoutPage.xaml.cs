@@ -299,8 +299,12 @@ namespace Files.App.Views.Layouts
 
 		private void LayoutSettingsService_PropertyChanged(object? sender, PropertyChangedEventArgs e)
 		{
-			if (e.PropertyName == nameof(ILayoutSettingsService.DetailsViewSize))
+			if (e.PropertyName is nameof(ILayoutSettingsService.DetailsViewSize) or nameof(ILayoutSettingsService.UseCompactSpacing))
 			{
+				// Force a style refresh so containers pick up the new row height
+				if (e.PropertyName == nameof(ILayoutSettingsService.UseCompactSpacing))
+					itemContainerSize = null;
+
 				// Get current scroll position
 				var previousOffset = ContentScroller?.VerticalOffset;
 

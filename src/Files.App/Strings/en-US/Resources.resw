@@ -4102,6 +4102,16 @@
     <value>Compact</value>
     <comment>Used to describe layout sizes</comment>
   </data>
+  <data name="Comfortable" xml:space="preserve">
+    <value>Comfortable</value>
+    <comment>Item spacing option</comment>
+  </data>
+  <data name="ItemSpacing" xml:space="preserve">
+    <value>Item spacing</value>
+  </data>
+  <data name="ItemSpacingDescription" xml:space="preserve">
+    <value>Compact uses the same row spacing as File Explorer in files and the sidebar</value>
+  </data>
   <data name="Small" xml:space="preserve">
     <value>Small</value>
     <comment>Used to describe layout sizes</comment>

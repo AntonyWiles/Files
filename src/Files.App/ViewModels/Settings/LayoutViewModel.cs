@@ -84,6 +84,21 @@ namespace Files.App.ViewModels.Settings
 
 		// Properties
 
+		// 0 = Comfortable, 1 = Compact
+		public int SelectedSpacingIndex
+		{
+			get => UserSettingsService.LayoutSettingsService.UseCompactSpacing ? 1 : 0;
+			set
+			{
+				var useCompactSpacing = value == 1;
+				if (useCompactSpacing != UserSettingsService.LayoutSettingsService.UseCompactSpacing)
+				{
+					UserSettingsService.LayoutSettingsService.UseCompactSpacing = useCompactSpacing;
+					OnPropertyChanged();
+				}
+			}
+		}
+
 		public bool SyncFolderPreferencesAcrossDirectories
 		{
 			get => UserSettingsService.LayoutSettingsService.SyncFolderPreferencesAcrossDirectories;

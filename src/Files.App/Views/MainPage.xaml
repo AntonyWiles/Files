@@ -152,6 +152,7 @@
 			HorizontalContentAlignment="Stretch"
 			DisplayMode="{x:Bind SidebarAdaptiveViewModel.SidebarDisplayMode, Mode=TwoWay}"
 			IsPaneOpen="{x:Bind ViewModel.IsSidebarPaneOpen, Mode=TwoWay}"
+			ItemHeight="{x:Bind helpers:LayoutSizeKindHelper.GetSidebarItemHeight(UserSettingsService.LayoutSettingsService.UseCompactSpacing), Mode=OneWay}"
 			ItemContextInvoked="SidebarControl_ItemContextInvoked"
 			ItemDragOver="SidebarControl_ItemDragOver"
 			ItemDropped="SidebarControl_ItemDropped"

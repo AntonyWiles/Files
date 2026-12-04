@@ -222,6 +222,11 @@ namespace Files.App.Data.Contracts
 		bool AutoSizeColumnsInDetailsLayout { get; set; }
 
 		/// <summary>
+		/// Gets or sets a value indicating whether rows in the Details, List and Columns layouts and the sidebar use compact spacing.
+		/// </summary>
+		bool UseCompactSpacing { get; set; }
+
+		/// <summary>
 		/// Item size in the Details View
 		/// </summary>
 		DetailsViewSizeKind DetailsViewSize { get; set; }

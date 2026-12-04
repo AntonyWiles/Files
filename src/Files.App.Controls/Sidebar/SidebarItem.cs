@@ -204,6 +204,11 @@ namespace Files.App.Controls
 				DisplayMode = Owner.DisplayMode;
 			});
 			DisplayMode = Owner.DisplayMode;
+			Owner.RegisterPropertyChangedCallback(SidebarView.ItemHeightProperty, (sender, args) =>
+			{
+				ItemHeight = Owner.ItemHeight;
+			});
+			ItemHeight = Owner.ItemHeight;
 			// Setting the DP above only fires SidebarDisplayModeChanged (which calls GoToState) when the value actually changes from the default — sub-rows realized after Compact→Expanded never trigger it because both default and new value are Expanded. Force the state transition. Flyout items are skipped (same as in SidebarDisplayModeChanged) so they don't enter Compact and hide their text.
 			if (!IsInFlyout)
 				VisualStateManager.GoToState(this, DisplayMode == SidebarDisplayMode.Compact ? "Compact" : "NonCompact", false);

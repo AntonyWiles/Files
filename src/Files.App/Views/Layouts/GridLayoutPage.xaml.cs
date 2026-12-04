@@ -47,7 +47,7 @@ namespace Files.App.Views.Layouts
 		/// size changes, even if the layout size changes (since some layout sizes share the same icon size).
 		/// </summary>
 		private uint currentIconSize;
-		private (FolderLayoutModes? Layout, ListViewSizeKind List, CardsViewSizeKind Cards, GridViewSizeKind Grid)? itemContainerLayout;
+		private (FolderLayoutModes? Layout, ListViewSizeKind List, CardsViewSizeKind Cards, GridViewSizeKind Grid, bool CompactSpacing)? itemContainerLayout;
 
 		private volatile bool shouldSetVerticalScrollMode;
 
@@ -280,7 +280,7 @@ namespace Files.App.Views.Layouts
 			var previousHorizontalOffset = ContentScroller?.HorizontalOffset;
 			var previousVerticalOffset = ContentScroller?.VerticalOffset;
 
-			if (e.PropertyName == nameof(ILayoutSettingsService.ListViewSize))
+			if (e.PropertyName is nameof(ILayoutSettingsService.ListViewSize) or nameof(ILayoutSettingsService.UseCompactSpacing))
 			{
 				NotifyPropertyChanged(nameof(RowHeightListView));
 				NotifyPropertyChanged(nameof(IconBoxSizeListView));
@@ -377,7 +377,7 @@ namespace Files.App.Views.Layouts
 
 		private void SetItemContainerStyle()
 		{
-			var layout = (FolderSettings?.LayoutMode, LayoutSettingsService.ListViewSize, LayoutSettingsService.CardsViewSize, LayoutSettingsService.GridViewSize);
+			var layout = (FolderSettings?.LayoutMode, LayoutSettingsService.ListViewSize, LayoutSettingsService.CardsViewSize, LayoutSettingsService.GridViewSize, LayoutSettingsService.UseCompactSpacing);
 			if (itemContainerLayout == layout)
 				return;
 
@@ -391,7 +391,7 @@ namespace Files.App.Views.Layouts
 			}
 			else if (FolderSettings?.LayoutMode == FolderLayoutModes.ListView)
 			{
-				if (UserSettingsService.LayoutSettingsService.ListViewSize == ListViewSizeKind.Compact)
+				if (UserSettingsService.LayoutSettingsService.ListViewSize == ListViewSizeKind.Compact || LayoutSettingsService.UseCompactSpacing)
 				{
 					// Toggle style to force item size to update
 					FileList.ItemContainerStyle = LocalRegularItemContainerStyle;
