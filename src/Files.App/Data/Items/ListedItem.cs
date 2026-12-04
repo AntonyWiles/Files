@@ -49,6 +49,11 @@ namespace Files.App.Utils
 			set => Interlocked.Exchange(ref itemPropertiesInitialized, value ? 1 : 0);
 		}
 
+		/// <summary>
+		/// Whether a full extended-properties load finished without being canceled, so a recycled row need not repeat it.
+		/// </summary>
+		public bool ExtendedPropertiesLoaded { get; set; }
+
 		public string ItemTooltipText
 		{
 			get

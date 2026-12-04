@@ -47,7 +47,7 @@ namespace Files.App.Services
 			if (DispatcherQueue.GetForCurrentThread() is null)
 				return null;
 
-			var key = $"{(isFolder ? ":folder:" : (extension?.ToLowerInvariant() ?? ":noext:"))}:{size}:{App.AppModel.AppWindowDPI}";
+			var key = GetImageKey(extension, isFolder, size);
 			if (_imageCache.TryGetValue(key, out var cached))
 				return cached;
 
@@ -61,6 +61,12 @@ namespace Files.App.Services
 
 			return image;
 		}
+
+		public BitmapImage? TryGetCachedIconImage(string? extension, bool isFolder, uint size)
+			=> _imageCache.TryGetValue(GetImageKey(extension, isFolder, size), out var cached) ? cached : null;
+
+		private static string GetImageKey(string? extension, bool isFolder, uint size)
+			=> $"{(isFolder ? ":folder:" : (extension?.ToLowerInvariant() ?? ":noext:"))}:{size}:{App.AppModel.AppWindowDPI}";
 
 		public void Clear()
 		{

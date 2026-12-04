@@ -25,13 +25,16 @@ namespace Files.App.Utils.Storage
 			CancellationToken cancellationToken,
 			int countLimit,
 			uint iconSize,
-			Func<List<ListedItem>, Task> intermediateAction
+			Task<bool>? isGitRepoTask,
+			Func<List<ListedItem>, Task> intermediateAction,
+			bool skipEarlyFirstBatch = false
 		)
 		{
 			var sampler = new IntervalSampler(500);
-			// Intermediate flushes merge in sorted, so an early first paint costs no reshuffle later
+			// Intermediate flushes merge in sorted, so an early first paint costs no reshuffle later.
+			// Skipped when the caller scrolls to an item once listed, so the list doesn't paint at the top and then jump.
 			var firstBatchSampler = new IntervalSampler(25);
-			var hasFlushedFirstBatch = false;
+			var hasFlushedFirstBatch = skipEarlyFirstBatch;
 			var tempList = new List<ListedItem>();
 			var count = 0;
 
@@ -42,7 +45,9 @@ namespace Files.App.Utils.Storage
 			bool showDotFiles = userSettingsService.FoldersSettingsService.ShowDotFiles;
 			bool areAlternateStreamsVisible = userSettingsService.FoldersSettingsService.AreAlternateStreamsVisible;
 
-			var isGitRepo = GitHelpers.IsRepositoryEx(path, out var repoPath) && !string.IsNullOrEmpty(await GitHelpers.GetRepositoryHeadName(repoPath));
+			var isGitRepo = isGitRepoTask is not null
+				? await isGitRepoTask.WaitAsync(cancellationToken)
+				: GitHelpers.IsRepositoryEx(path, out var repoPath) && !string.IsNullOrEmpty(await GitHelpers.GetRepositoryHeadName(repoPath));
 			var rawHandle = hFile.DangerousGetHandle();
 
 			try

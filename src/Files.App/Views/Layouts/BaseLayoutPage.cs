@@ -1336,7 +1336,7 @@ namespace Files.App.Views.Layouts
 			{
 				for (var i = first; i <= last; i++)
 				{
-					if (ItemsControl.ContainerFromIndex(i) is SelectorItem { Content: ListedItem item } && !item.ItemPropertiesInitialized)
+					if (ItemsControl.ContainerFromIndex(i) is SelectorItem { Content: ListedItem item } && (!item.ItemPropertiesInitialized || !shellViewModel.HasCachedItemIcon(item)))
 						itemsToLoad.Add(item);
 				}
 			}
@@ -1345,13 +1345,15 @@ namespace Files.App.Views.Layouts
 				// Without a visible range every realized row loads
 				foreach (var child in panel.Children)
 				{
-					if (child is SelectorItem { Content: ListedItem item } && !item.ItemPropertiesInitialized)
+					if (child is SelectorItem { Content: ListedItem item } && (!item.ItemPropertiesInitialized || !shellViewModel.HasCachedItemIcon(item)))
 						itemsToLoad.Add(item);
 				}
 			}
 
 			if (itemsToLoad.Count is not 0)
-				_ = Parallel.ForEachAsync(itemsToLoad, (item, _) => new ValueTask(LoadItemExtendedPropertiesAsync(item, shellViewModel)));
+				_ = Parallel.ForEachAsync(itemsToLoad, (item, _) => new ValueTask(item.ItemPropertiesInitialized
+					? shellViewModel.LoadItemThumbnailAsync(item)
+					: LoadItemExtendedPropertiesAsync(item, shellViewModel)));
 		}
 
 		private static async Task LoadItemExtendedPropertiesAsync(ListedItem item, ShellViewModel shellViewModel)
@@ -1429,10 +1431,20 @@ namespace Files.App.Views.Layouts
 				UpdateItemToolTip(container, listedItem.ItemTooltipText);
 				InitializeDrag(container, listedItem);
 
-				if (listedItem.PreloadedIconData is not null && listedItem.FileImage is null)
+				// Applied inline: the cached icon if there is one, otherwise the shared per-type icon until the real one loads
+				var hasIcon = ParentShellPageInstance?.ShellViewModel?.TryApplyCachedItemIcon(listedItem) is true;
+				if (!hasIcon && listedItem.PreloadedIconData is not null)
 					EnqueueItemLoad(container, listedItem, shellViewModel => shellViewModel.ApplyCachedThumbnailOrPreloadedIconAsync(listedItem));
 
-				if (!listedItem.ItemPropertiesInitialized)
+				if (!hasIcon && listedItem.ItemPropertiesInitialized)
+				{
+					// Properties survived recycling but the icon left the cache; reload just the icon
+					args.RegisterUpdateCallback(3, (s, c) => EnqueueItemLoad(container, listedItem, shellViewModel =>
+						shellViewModel.IsScrollInFlight
+							? Task.CompletedTask
+							: shellViewModel.LoadItemThumbnailAsync(listedItem)));
+				}
+				else if (!listedItem.ItemPropertiesInitialized)
 				{
 					uint callbackPhase = 3;
 					args.RegisterUpdateCallback(callbackPhase, (s, c) => EnqueueItemLoad(container, listedItem, shellViewModel =>

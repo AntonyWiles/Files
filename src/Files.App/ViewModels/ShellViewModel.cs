@@ -202,7 +202,10 @@ namespace Files.App.ViewModels
 		public bool IsValidGitDirectory { get; private set; }
 
 		// Completes once GitDirectory and IsValidGitDirectory reflect the current working directory; never faults
-		private Task gitInfoTask = Task.CompletedTask;
+		private Task<bool> gitInfoTask = Task.FromResult(false);
+
+		// Whether the current load navigated up from a child folder
+		private bool isNavigatingUp;
 
 		public List<IniSectionDataItem>? DesktopIni { get; private set; }
 
@@ -275,24 +278,27 @@ namespace Files.App.ViewModels
 			OnPropertyChanged(nameof(ShowFilterHeader));
 		}
 
-		private async Task UpdateGitInfoAsync(string value, string? pathRoot)
+		/// <returns>Whether <paramref name="value"/> is inside a Git repository with a valid head.</returns>
+		private async Task<bool> UpdateGitInfoAsync(string value, string? pathRoot)
 		{
 			try
 			{
 				var gitDirectory = await Task.Run(() => GitHelpers.GetGitRepositoryPath(value, pathRoot));
 				if (isDisposed || WorkingDirectory != value)
-					return;
+					return false;
 
 				var headName = await GitHelpers.GetRepositoryHeadName(gitDirectory);
 				if (isDisposed || WorkingDirectory != value)
-					return;
+					return false;
 
 				GitDirectory = gitDirectory;
 				IsValidGitDirectory = !string.IsNullOrEmpty(headName);
+				return IsValidGitDirectory;
 			}
 			catch (Exception ex)
 			{
 				App.Logger.LogWarning(ex, ex.Message);
+				return false;
 			}
 		}
 
@@ -939,11 +945,11 @@ namespace Files.App.ViewModels
 			CancelNetworkAvailabilityUpdate();
 			IsNetworkDiscoveryInfoBarOpen = false;
 			if (IsLoadingItems)
-			{
 				IsLoadingCancelled = true;
-				addFilesCTS.Cancel();
-				addFilesCTS = new CancellationTokenSource();
-			}
+
+			// Also cancels the previous folder's post-listing work so the next load doesn't wait on the enumeration lock
+			addFilesCTS.Cancel();
+			addFilesCTS = new CancellationTokenSource();
 			CancelExtendedPropertiesLoading();
 			foreach (var key in thumbnailRetryDebounce.Keys)
 			{
@@ -1001,10 +1007,13 @@ namespace Files.App.ViewModels
 
 		/// <summary>
 		/// Drops an off-screen item's images so their memory can be reclaimed; they reload when the item is realized again.
+		/// Fully loaded properties are kept so scrolling back doesn't repeat the storage lookups.
 		/// </summary>
 		public void ReleaseExtendedProperties(ListedItem item)
 		{
-			item.ItemPropertiesInitialized = false;
+			if (!item.ExtendedPropertiesLoaded)
+				item.ItemPropertiesInitialized = false;
+
 			item.FileImage = null;
 			item.IconOverlay = null;
 			item.ShieldIcon = null;
@@ -1170,6 +1179,17 @@ namespace Files.App.ViewModels
 
 							pendingSearchResults.Clear();
 
+							// A Reset rebuilds every row, which flashes the list and reloads icons; apply small edits in place instead
+							if (folderSettings.DirectoryGroupOption == GroupOption.None &&
+								TryApplyFilesAndFoldersChangesInPlace(displayedFilesAndFolders))
+							{
+								FoldersCount = displayedFoldersCount;
+								UpdateEmptyTextType();
+								UpdateNetworkAvailabilityInfoBar();
+								DirectoryInfoUpdated?.Invoke(this, EventArgs.Empty);
+								return;
+							}
+
 							FilesAndFolders.BeginBulkOperation();
 							try
 							{
@@ -1213,6 +1233,60 @@ namespace Files.App.ViewModels
 				if (ex is not (OperationCanceledException or ObjectDisposedException))
 					App.Logger.LogWarning(ex, ex.Message);
 			}
+		}
+
+		// Above this many per-item notifications a single Reset is cheaper
+		private const int MaxInPlaceCollectionChanges = 1000;
+
+		/// <summary>
+		/// Updates the displayed list with per-item notifications when <paramref name="target"/> only adds or only removes
+		/// items relative to it while keeping their order; returns false when a Reset is needed instead. Runs on the UI thread.
+		/// </summary>
+		private bool TryApplyFilesAndFoldersChangesInPlace(List<ListedItem> target)
+		{
+			var current = FilesAndFolders;
+			var currentCount = current.Count;
+
+			// Filling an empty list with a Reset doesn't flash
+			if (currentCount == 0)
+				return false;
+
+			var difference = target.Count - currentCount;
+			if (Math.Abs(difference) > MaxInPlaceCollectionChanges)
+				return false;
+
+			// The shorter list must be an ordered subsequence of the longer one
+			var (shorter, longer) = difference >= 0 ? ((IList<ListedItem>)current, (IList<ListedItem>)target) : (target, current);
+			var matched = 0;
+			for (var i = 0; i < longer.Count && matched < shorter.Count; i++)
+			{
+				if (ReferenceEquals(longer[i], shorter[matched]))
+					matched++;
+			}
+
+			if (matched != shorter.Count)
+				return false;
+
+			if (difference > 0)
+			{
+				for (var i = 0; i < target.Count; i++)
+				{
+					if (i >= current.Count || !ReferenceEquals(current[i], target[i]))
+						current.Insert(i, target[i]);
+				}
+			}
+			else if (difference < 0)
+			{
+				for (var i = current.Count - 1; i >= 0; i--)
+				{
+					// Walking backwards, items past the target's length or not matching it are the removed ones
+					var targetIndex = i - (current.Count - target.Count);
+					if (targetIndex < 0 || !ReferenceEquals(current[i], target[targetIndex]))
+						current.RemoveAt(i);
+				}
+			}
+
+			return true;
 		}
 
 		private Task RequestSelectionAsync(List<ListedItem> itemsToSelect)
@@ -1447,7 +1521,7 @@ namespace Files.App.ViewModels
 			var iconSize = GetPreloadIconSize();
 			if (GetItemIconCacheKey(item, iconSize) is { } cacheKey && ItemIconCache.TryGet(cacheKey, out var cachedIcon))
 			{
-				await ApplyCachedItemIconAsync(item, cachedIcon, iconSize, onlyIfEmpty: true);
+				await ApplyCachedItemIconAsync(item, cachedIcon, onlyIfEmpty: true);
 				return;
 			}
 
@@ -1464,12 +1538,12 @@ namespace Files.App.ViewModels
 						false,
 						IconOptions.ReturnThumbnailOnly | IconOptions.ReturnOnlyIfCached);
 
-					if (cached is not null && item.FileImage is null)
+					if (cached is not null && ShowsNoOrPlaceholderIcon(item))
 					{
 						await dispatcherQueue.EnqueueOrInvokeAsync(async () =>
 						{
 							var image = await cached.ToBitmapAsync();
-							if (image is not null && item.FileImage is null)
+							if (image is not null && ShowsNoOrPlaceholderIcon(item))
 								item.FileImage = image;
 						});
 
@@ -1501,39 +1575,69 @@ namespace Files.App.ViewModels
 				? ItemIconCache.GetKey(path, size, App.AppModel.AppWindowDPI, UserSettingsService.FoldersSettingsService.ShowThumbnails, item.ItemDateModifiedReal)
 				: null;
 
-		private Task ApplyCachedItemIconAsync(ListedItem item, CachedItemIcon cachedIcon, uint size, bool onlyIfEmpty)
+		/// <summary>
+		/// Assigns an item's in-memory cached icon on the UI thread without any shell or COM call.
+		/// Returns false when the item still needs its own icon loaded; it then shows the shared per-type icon meanwhile.
+		/// </summary>
+		public bool TryApplyCachedItemIcon(ListedItem item)
 		{
-			return dispatcherQueue.EnqueueOrInvokeAsync(async () =>
+			if (GetItemIconCacheKey(item, GetPreloadIconSize()) is not { } cacheKey || !ItemIconCache.TryGet(cacheKey, out var cachedIcon))
 			{
-				if (onlyIfEmpty && item.FileImage is not null)
-					return;
+				if (!ShowsNoOrPlaceholderIcon(item))
+					return true;
 
-				var image = cachedIcon.Icon is not null
-					? await cachedIcon.Icon.ToBitmapAsync()
-					: await iconCacheService.GetIconImageAsync(item.ItemPath, item.FileExtension, item.IsFolder, size);
+				// Paint the shared per-type icon now so the row is never blank
+				if (item.FileImage is null && GetSharedIconPlaceholder(item) is { } placeholder)
+					item.FileImage = placeholder;
 
-				if (image is not null && (!onlyIfEmpty || item.FileImage is null))
-					item.FileImage = image;
+				return false;
+			}
 
-				if (cachedIcon.Overlay is not null)
-				{
-					item.IconOverlay = await cachedIcon.Overlay.ToBitmapAsync();
-					item.ShieldIcon = await GetShieldIcon();
-				}
-			});
+			AssignCachedItemIcon(item, cachedIcon, onlyIfEmpty: false);
+			return true;
+		}
+
+		// Only items whose preload fetched the shared icon have it decoded already
+		private BitmapImage? GetSharedIconPlaceholder(ListedItem item)
+			=> item.PreloadedIconData is null
+				? null
+				: iconCacheService.TryGetCachedIconImage(item.IsFolder ? null : item.FileExtension, item.IsFolder, GetPreloadIconSize());
+
+		private bool ShowsNoOrPlaceholderIcon(ListedItem item)
+			=> item.FileImage is null || ReferenceEquals(item.FileImage, GetSharedIconPlaceholder(item));
+
+		public bool HasCachedItemIcon(ListedItem item)
+			=> GetItemIconCacheKey(item, GetPreloadIconSize()) is { } cacheKey && ItemIconCache.TryGet(cacheKey, out _);
+
+		private Task ApplyCachedItemIconAsync(ListedItem item, CachedItemIcon cachedIcon, bool onlyIfEmpty)
+			=> dispatcherQueue.EnqueueOrInvokeAsync(() => AssignCachedItemIcon(item, cachedIcon, onlyIfEmpty));
+
+		private void AssignCachedItemIcon(ListedItem item, CachedItemIcon cachedIcon, bool onlyIfEmpty)
+		{
+			if (onlyIfEmpty && !ShowsNoOrPlaceholderIcon(item))
+				return;
+
+			if (!ReferenceEquals(item.FileImage, cachedIcon.Image))
+				item.FileImage = cachedIcon.Image;
+
+			if (cachedIcon.Overlay is not null && !ReferenceEquals(item.IconOverlay, cachedIcon.Overlay))
+			{
+				item.IconOverlay = cachedIcon.Overlay;
+				item.ShieldIcon = shieldIcon;
+			}
 		}
 
 		private async Task LoadThumbnailAsync(ListedItem item, CancellationToken cancellationToken, bool scheduleTimerRetry = true)
 		{
 			var loadNonCachedThumbnail = false;
-			var usesSharedIcon = false;
+			BitmapImage? sharedIcon = null;
 			var thumbnailSize = LayoutSizeKindHelper.GetIconSize(folderSettings.LayoutMode);
 			var returnIconOnly = UserSettingsService.FoldersSettingsService.ShowThumbnails == false || thumbnailSize < 48;
 
 			var cacheKey = GetItemIconCacheKey(item, thumbnailSize);
 			if (cacheKey is not null && ItemIconCache.TryGet(cacheKey, out var cachedIcon) && cachedIcon.IsFinal)
 			{
-				await ApplyCachedItemIconAsync(item, cachedIcon, thumbnailSize, onlyIfEmpty: false);
+				await ApplyCachedItemIconAsync(item, cachedIcon, onlyIfEmpty: false);
 				return;
 			}
 
@@ -1573,14 +1677,12 @@ namespace Files.App.ViewModels
 				}
 				else if (result is null)
 				{
-					usesSharedIcon = true;
-
 					// The final icon is the shared per-extension icon; apply it so an image from a previous layout size doesn't linger
 					await dispatcherQueue.EnqueueOrInvokeAsync(async () =>
 					{
-						var image = await iconCacheService.GetIconImageAsync(item.ItemPath, item.FileExtension, item.IsFolder, thumbnailSize);
-						if (image is not null)
-							item.FileImage = image;
+						sharedIcon = await iconCacheService.GetIconImageAsync(item.ItemPath, item.FileExtension, item.IsFolder, thumbnailSize);
+						if (sharedIcon is not null)
+							item.FileImage = sharedIcon;
 					}, Microsoft.UI.Dispatching.DispatcherQueuePriority.Low);
 
 					cancellationToken.ThrowIfCancellationRequested();
@@ -1603,26 +1705,29 @@ namespace Files.App.ViewModels
 
 			cancellationToken.ThrowIfCancellationRequested();
 
-			// A failed fetch isn't cached so the next realization tries again
-			if (cacheKey is not null && (result is not null || usesSharedIcon))
-				ItemIconCache.Set(cacheKey, new CachedItemIcon(result, iconOverlay, IsFinal: !loadNonCachedThumbnail));
-
-			if (result is not null || iconOverlay is not null)
+			BitmapImage? overlayImage = null;
+			if (result is not null || iconOverlay is not null || sharedIcon is not null)
 			{
 				await dispatcherQueue.EnqueueOrInvokeAsync(async () =>
 				{
+					var image = sharedIcon;
 					if (result is not null)
 					{
-						var image = await result.ToBitmapAsync();
+						image = await result.ToBitmapAsync();
 						if (image is not null)
 							item.FileImage = image;
 					}
 
 					if (iconOverlay is not null)
 					{
-						item.IconOverlay = await iconOverlay.ToBitmapAsync();
+						overlayImage = await iconOverlay.ToBitmapAsync();
+						item.IconOverlay = overlayImage;
 						item.ShieldIcon = await GetShieldIcon();
 					}
+
+					// A failed fetch isn't cached so the next realization tries again
+					if (cacheKey is not null && image is not null)
+						ItemIconCache.Set(cacheKey, new CachedItemIcon(image, overlayImage, IsFinal: !loadNonCachedThumbnail));
 				}, Microsoft.UI.Dispatching.DispatcherQueuePriority.Low);
 
 				cancellationToken.ThrowIfCancellationRequested();
@@ -1694,18 +1799,37 @@ namespace Files.App.ViewModels
 					}
 					else
 					{
-						if (cacheKey is not null)
-							ItemIconCache.Set(cacheKey, new CachedItemIcon(result, iconOverlay, IsFinal: true));
-
 						await dispatcherQueue.EnqueueOrInvokeAsync(async () =>
 						{
 							// Assign FileImage property
 							var image = await result.ToBitmapAsync();
-							if (image is not null)
-								item.FileImage = image;
+							if (image is null)
+								return;
+
+							item.FileImage = image;
+							if (cacheKey is not null)
+								ItemIconCache.Set(cacheKey, new CachedItemIcon(image, overlayImage, IsFinal: true));
 						}, Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal);
 					}
 				}, cancellationToken);
+			}
+		}
+
+		/// <summary>
+		/// Reloads only the icon of an item whose other extended properties are still loaded.
+		/// </summary>
+		public async Task LoadItemThumbnailAsync(ListedItem item)
+		{
+			if (isDisposed)
+				return;
+
+			try
+			{
+				await LoadThumbnailAsync(item, loadPropsCTS.Token);
+			}
+			catch (OperationCanceledException)
+			{
+				// Navigation canceled the load
 			}
 		}
 
@@ -1798,6 +1922,7 @@ namespace Files.App.ViewModels
 					return;
 
 				item.ItemPropertiesInitialized = true;
+				item.ExtendedPropertiesLoaded = false;
 				var wasSyncStatusLoaded = false;
 				var loadGroupHeaderInfo = false;
 				ImageSource? groupImage = null;
@@ -2013,6 +2138,14 @@ namespace Files.App.ViewModels
 								group.InitializeExtendedGroupHeaderInfoAsync();
 							}));
 					}
+				}
+
+				// Cancellation inside the load is swallowed above, so check it before trusting the result.
+				// A row recycled mid-load reset ItemPropertiesInitialized, but the load still ran to the end.
+				if (!token.IsCancellationRequested)
+				{
+					item.ExtendedPropertiesLoaded = true;
+					item.ItemPropertiesInitialized = true;
 				}
 			}
 			catch (OperationCanceledException)
@@ -2332,6 +2465,7 @@ namespace Files.App.ViewModels
 			ItemLoadStatusChanged?.Invoke(this, new ItemLoadStatusChangedEventArgs() { Status = ItemLoadStatusChangedEventArgs.ItemLoadStatus.Starting });
 
 			CancelLoadAndClearFiles();
+			var loadToken = addFilesCTS.Token;
 
 			if (string.IsNullOrEmpty(path))
 				return;
@@ -2356,10 +2490,15 @@ namespace Files.App.ViewModels
 
 				IsLoadingItems = true;
 
+				// The shell page scrolls to the child folder we came from once it is listed
+				isNavigatingUp = UserSettingsService.FoldersSettingsService.ScrollToPreviousFolderWhenNavigatingUp &&
+					previousDir is not null &&
+					previousDir.StartsWith(path.TrimEnd('\\') + "\\", StringComparison.Ordinal);
+
 				filesAndFolders.Clear();
 				desktopIniUpdateTask = null;
 
-				ItemLoadStatusChanged?.Invoke(this, new ItemLoadStatusChangedEventArgs() { Status = ItemLoadStatusChangedEventArgs.ItemLoadStatus.InProgress });
+				ItemLoadStatusChanged?.Invoke(this, new ItemLoadStatusChangedEventArgs() { Status = ItemLoadStatusChangedEventArgs.ItemLoadStatus.InProgress, PreviousDirectory = previousDir, Path = path });
 
 				if (path.ToLowerInvariant().EndsWith(ShellLibraryItem.EXTENSION, StringComparison.Ordinal))
 				{
@@ -2378,10 +2517,17 @@ namespace Files.App.ViewModels
 				ItemLoadStatusChanged?.Invoke(this, new ItemLoadStatusChangedEventArgs() { Status = ItemLoadStatusChangedEventArgs.ItemLoadStatus.Complete, PreviousDirectory = previousDir, Path = path });
 				IsLoadingItems = false;
 
-				if (Interlocked.Exchange(ref desktopIniUpdateTask, null) is Task task)
-					await task;
+				try
+				{
+					if (Interlocked.Exchange(ref desktopIniUpdateTask, null) is Task task)
+						await task.WaitAsync(loadToken);
 
-				AdaptiveLayoutHelpers.ApplyAdaptativeLayout(folderSettings, filesAndFolders.ToList());
+					AdaptiveLayoutHelpers.ApplyAdaptativeLayout(folderSettings, filesAndFolders.ToList());
+				}
+				catch (OperationCanceledException)
+				{
+					// A newer navigation took over; it applies its own layout
+				}
 			}
 			finally
 			{
@@ -2403,17 +2549,27 @@ namespace Files.App.ViewModels
 
 			var isRecycleBin = path.StartsWith(Constants.UserEnvironmentPaths.RecycleBinPath, StringComparison.Ordinal);
 			var cancellationToken = addFilesCTS.Token;
-			var enumerated = await EnumerateItemsFromStandardFolderAsync(path, cancellationToken, library);
+			int enumerated;
+			try
+			{
+				enumerated = await EnumerateItemsFromStandardFolderAsync(path, cancellationToken, library);
 
-			// A cancelled load must not start watching the folder that was left
-			if (cancellationToken.IsCancellationRequested)
-				enumerated = -1;
+				// A cancelled load must not start watching the folder that was left
+				if (cancellationToken.IsCancellationRequested)
+					enumerated = -1;
 
-			// Hide progressbar after enumeration
-			IsLoadingItems = false;
+				// Hide progressbar after enumeration
+				IsLoadingItems = false;
 
-			// Git detection runs alongside enumeration; the page type and watchers below need its result
-			await gitInfoTask;
+				// Git detection runs alongside enumeration; the page type and watchers below need its result
+				await gitInfoTask.WaitAsync(cancellationToken);
+			}
+			catch (OperationCanceledException)
+			{
+				// A newer navigation took over
+				IsLoadingItems = false;
+				return;
+			}
 
 			switch (enumerated)
 			{
@@ -2422,6 +2578,8 @@ namespace Files.App.ViewModels
 				case 0:
 					currentStorageFolder ??= await FilesystemTasks.Wrap(() => StorageFileExtensions.DangerousGetFolderWithPathFromPathAsync(path));
 					var syncStatus = enumeratedCloudSyncStatus ?? await CheckCloudDriveSyncStatusAsync(currentStorageFolder?.Item);
+					if (cancellationToken.IsCancellationRequested)
+						return;
 
 					PageTypeUpdated?.Invoke(this, new PageTypeUpdatedEventArgs()
 					{
@@ -2704,7 +2862,9 @@ namespace Files.App.ViewModels
 				{
 					await Task.Run(async () =>
 					{
-						List<ListedItem> fileList = await Win32StorageEnumerator.ListEntries(path, hFile, findData, cancellationToken, -1, GetPreloadIconSize(), intermediateAction: async (intermediateList) =>
+						// Reuse the Git detection already running for the working directory; library folders detect their own
+						var isGitRepoTask = string.Equals(path, workingDirectory, StringComparison.OrdinalIgnoreCase) ? gitInfoTask : null;
+						List<ListedItem> fileList = await Win32StorageEnumerator.ListEntries(path, hFile, findData, cancellationToken, -1, GetPreloadIconSize(), isGitRepoTask, intermediateAction: async (intermediateList) =>
 						{
 							filesAndFolders.AddRange(intermediateList);
 
@@ -2713,7 +2873,7 @@ namespace Files.App.ViewModels
 								await OrderFilesAndFoldersAsync();
 
 							await ApplyFilesAndFoldersChangesAsync();
-						});
+						}, skipEarlyFirstBatch: isNavigatingUp);
 
 						filesAndFolders.AddRange(fileList);
 
@@ -2727,7 +2887,7 @@ namespace Files.App.ViewModels
 					});
 
 					// Cache the resolved folder so the post-enum switch reuses it.
-					currentStorageFolder ??= await FilesystemTasks.Wrap(() => StorageFileExtensions.DangerousGetFolderWithPathFromPathAsync(path));
+					currentStorageFolder ??= await FilesystemTasks.Wrap(() => StorageFileExtensions.DangerousGetFolderWithPathFromPathAsync(path)).WaitAsync(cancellationToken);
 					rootFolder ??= currentStorageFolder?.Item;
 					if (rootFolder is not null)
 					{
@@ -2736,7 +2896,7 @@ namespace Files.App.ViewModels
 
 						if (!string.Equals(path, Constants.UserEnvironmentPaths.RecycleBinPath, StringComparison.OrdinalIgnoreCase))
 						{
-							enumeratedCloudSyncStatus = await CheckCloudDriveSyncStatusAsync(rootFolder);
+							enumeratedCloudSyncStatus = await CheckCloudDriveSyncStatusAsync(rootFolder).WaitAsync(cancellationToken);
 							currentFolder.SyncStatusUI = CloudDriveSyncStatusUI.FromCloudDriveSyncStatus(enumeratedCloudSyncStatus.Value);
 						}
 					}

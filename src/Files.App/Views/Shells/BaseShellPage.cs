@@ -284,6 +284,9 @@ namespace Files.App.Views.Shells
 			if (ContentPage is null)
 				return;
 
+			// Each listing update may have added the folder we navigated up from
+			TrySelectPreviousFolder();
+
 			var shellViewModel = this.GetRequiredShellViewModel();
 
 			BranchItem? headBranch = InstanceViewModel.IsGitRepository
@@ -726,6 +729,7 @@ namespace Files.App.Views.Shells
 				case ItemLoadStatusChangedEventArgs.ItemLoadStatus.Starting:
 					ToolbarViewModel.CanRefresh = false;
 					SetLoadingIndicatorForTabs(true);
+					pendingPreviousFolderSelection = null;
 					break;
 				case ItemLoadStatusChangedEventArgs.ItemLoadStatus.InProgress:
 					var columnCanNavigateBackward = false;
@@ -738,61 +742,79 @@ namespace Files.App.Views.Shells
 					ToolbarViewModel.CanGoBack = ItemDisplay.CanGoBack || columnCanNavigateBackward;
 					ToolbarViewModel.CanGoForward = ItemDisplay.CanGoForward || columnCanNavigateForward;
 					SetLoadingIndicatorForTabs(true);
+
+					// Reset the scroll as the list empties, not when loading ends, so it never jumps after the items appear
+					ContentPage?.ItemManipulationModel.ScrollToTop();
+
+					pendingPreviousFolderSelection = userSettingsService.FoldersSettingsService.ScrollToPreviousFolderWhenNavigatingUp
+						? GetPreviousFolderToSelect(e.Path, e.PreviousDirectory)
+						: null;
 					break;
 				case ItemLoadStatusChangedEventArgs.ItemLoadStatus.Complete:
 					SetLoadingIndicatorForTabs(false);
-
-					if (ContentPage is not null)
-						ContentPage.ItemManipulationModel.ScrollToTop();
-
 					ToolbarViewModel.CanRefresh = true;
-					// Select previous directory
-					var path = e.Path;
-					if (path is not null &&
-						!string.IsNullOrWhiteSpace(e.PreviousDirectory) &&
-						e.PreviousDirectory.Contains(
-							path,
-							StringComparison.Ordinal) &&
-						!e.PreviousDirectory.Contains(Constants.UserEnvironmentPaths.RecycleBinPath, StringComparison.Ordinal))
-					{
-						// Remove the WorkingDir from previous dir
-						e.PreviousDirectory = e.PreviousDirectory.Replace(path, string.Empty, StringComparison.Ordinal);
 
-						var isNetwork = path.StartsWith("\\\\", StringComparison.Ordinal);
-						var isFtp = FtpHelpers.IsFtpPath(path);
-						var separator = isFtp ? "/" : "\\";
-
-						// Get previous dir name
-						if (e.PreviousDirectory.StartsWith(separator))
-							e.PreviousDirectory = e.PreviousDirectory.Remove(0, 1);
-						if (e.PreviousDirectory.Contains(separator))
-							e.PreviousDirectory = e.PreviousDirectory.Split(separator)[0];
-
-						// Get the first folder and combine it with WorkingDir
-						string folderToSelect = path + separator + e.PreviousDirectory;
-
-						// Make sure we don't get double separators in the e.Path
-						folderToSelect = folderToSelect.Replace(separator + separator, separator, StringComparison.Ordinal);
-
-						if (isNetwork)
-							folderToSelect = separator + folderToSelect;
-						else if (isFtp)
-							folderToSelect = folderToSelect.Replace(":/", "://", StringComparison.Ordinal);
-
-						if (folderToSelect.EndsWith(separator))
-							folderToSelect = folderToSelect.Remove(folderToSelect.Length - 1, 1);
-
-						var shellViewModel = this.GetRequiredShellViewModel();
-						var itemToSelect = shellViewModel.FilesAndFolders.ToList().FirstOrDefault((item) => item.ItemPath == folderToSelect);
-
-						if (itemToSelect is not null && ContentPage is not null && userSettingsService.FoldersSettingsService.ScrollToPreviousFolderWhenNavigatingUp)
-						{
-							ContentPage.ItemManipulationModel.SetSelectedItem(itemToSelect);
-							ContentPage.ItemManipulationModel.ScrollIntoView(itemToSelect);
-						}
-					}
+					TrySelectPreviousFolder();
+					pendingPreviousFolderSelection = null;
 					break;
 			}
+		}
+
+		// Set while a folder loads after navigating up; the child folder we came from is selected as soon as it is listed
+		private string? pendingPreviousFolderSelection;
+
+		private void TrySelectPreviousFolder()
+		{
+			if (pendingPreviousFolderSelection is not { } folderToSelect || ContentPage is not { } contentPage ||
+				ShellViewModel is not { } shellViewModel || !DispatcherQueue.HasThreadAccess)
+				return;
+
+			var itemToSelect = shellViewModel.FilesAndFolders.ToList().FirstOrDefault(item => item.ItemPath == folderToSelect);
+			if (itemToSelect is null)
+				return;
+
+			// Applied once, so later updates don't fight a scroll the user started
+			pendingPreviousFolderSelection = null;
+			contentPage.ItemManipulationModel.SetSelectedItem(itemToSelect);
+			contentPage.ItemManipulationModel.ScrollIntoView(itemToSelect);
+		}
+
+		private static string? GetPreviousFolderToSelect(string? path, string? previousDirectory)
+		{
+			if (path is null ||
+				string.IsNullOrWhiteSpace(previousDirectory) ||
+				!previousDirectory.Contains(path, StringComparison.Ordinal) ||
+				previousDirectory.Contains(Constants.UserEnvironmentPaths.RecycleBinPath, StringComparison.Ordinal))
+				return null;
+
+			// Remove the WorkingDir from previous dir
+			previousDirectory = previousDirectory.Replace(path, string.Empty, StringComparison.Ordinal);
+
+			var isNetwork = path.StartsWith("\\\\", StringComparison.Ordinal);
+			var isFtp = FtpHelpers.IsFtpPath(path);
+			var separator = isFtp ? "/" : "\\";
+
+			// Get previous dir name
+			if (previousDirectory.StartsWith(separator))
+				previousDirectory = previousDirectory.Remove(0, 1);
+			if (previousDirectory.Contains(separator))
+				previousDirectory = previousDirectory.Split(separator)[0];
+
+			// Get the first folder and combine it with WorkingDir
+			string folderToSelect = path + separator + previousDirectory;
+
+			// Make sure we don't get double separators in the e.Path
+			folderToSelect = folderToSelect.Replace(separator + separator, separator, StringComparison.Ordinal);
+
+			if (isNetwork)
+				folderToSelect = separator + folderToSelect;
+			else if (isFtp)
+				folderToSelect = folderToSelect.Replace(":/", "://", StringComparison.Ordinal);
+
+			if (folderToSelect.EndsWith(separator))
+				folderToSelect = folderToSelect.Remove(folderToSelect.Length - 1, 1);
+
+			return folderToSelect;
 		}
 
 		private void FolderSettings_LayoutPreferencesUpdateRequired(object? sender, LayoutPreferenceEventArgs e)
